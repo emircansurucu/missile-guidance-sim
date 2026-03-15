@@ -32,12 +32,25 @@ cfg.maneuver_type = 'pullup';    % 'pullup', 'weave_horiz', 'weave_vert'
 % --- Seeker ---
 cfg.skr_tau   = 0.1;            % gimbal time constant (s)
 cfg.skr_fov   = 30 * pi/180;    % FOV half-angle (rad) = 30 deg
-cfg.skr_noise = 1e-3;           % noise sigma (rad) = 1 mrad
+cfg.skr_noise = 1e-3;           % thermal noise sigma (rad) = 1 mrad
+
+% --- Radome Error ---
+cfg.radome_enabled = 0;          % 0=off, 1=on
+cfg.radome_Rs      = 0.02;       % radome slope (dimensionless)
+
+% --- Glint Noise ---
+cfg.glint_enabled  = 0;          % 0=off, 1=on
+cfg.glint_L        = 20;         % target size (ft)
+cfg.glint_tau      = 0.1;        % glint correlation time (s)
 
 % --- Guidance Filter ---
+cfg.filter_type = 'alphabeta';   % 'alphabeta' or 'kalman'
 cfg.flt_alpha = 0.5;
 cfg.flt_beta  = 0.5^2 / (2 - 0.5);  % optimal alpha-beta relation
 cfg.filter_Ts = 0.01;           % filter sample period (s) = 100 Hz
+
+% --- Kalman Filter (when filter_type = 'kalman') ---
+cfg.kf_Phi_s  = 4000;           % process noise spectral density
 
 % --- Guidance Law ---
 cfg.law_type  = 'PN';
@@ -225,6 +238,100 @@ fprintf('  APN 3D | Miss = %.3f ft\n', miss_3d);
 plot_results(d_3d, 'APN 3D Engagement');
 
 %% ========================================================================
+%  SECTION 6: KALMAN FILTER vs ALPHA-BETA COMPARISON
+%  ========================================================================
+fprintf('\n--- Section 6: Kalman vs Alpha-Beta Filter (APN, 5g maneuver) ---\n');
+
+figure('Name','KF vs AB - Accel'); hold on; grid on;
+figure('Name','KF vs AB - nT Estimate'); hold on; grid on;
+
+% Alpha-beta with APN (nT_est = known)
+cfg_ab = cfg;
+cfg_ab.law_type = 'APN';
+cfg_ab.filter_type = 'alphabeta';
+cfg_ab.nT = 5*32.2;
+cfg_ab.nT_est = 5*32.2;
+cfg_ab.skr_noise = 1e-3;
+[miss_ab, d_ab] = sim_engine(cfg_ab);
+
+% Kalman with APN (nT_est comes from filter)
+cfg_kf = cfg;
+cfg_kf.law_type = 'APN';
+cfg_kf.filter_type = 'kalman';
+cfg_kf.nT = 5*32.2;
+cfg_kf.nT_est = 0;  % ignored, KF estimates it
+cfg_kf.skr_noise = 1e-3;
+cfg_kf.kf_Phi_s = 4000;
+[miss_kf, d_kf] = sim_engine(cfg_kf);
+
+fprintf('  Alpha-Beta (known nT) | Miss = %.3f ft\n', miss_ab);
+fprintf('  Kalman (estimated nT) | Miss = %.3f ft\n', miss_kf);
+
+figure(findobj('Name','KF vs AB - Accel'));
+plot(d_ab.T, d_ab.aactual, 'b', 'LineWidth', 1.5);
+plot(d_kf.T, d_kf.aactual, 'r', 'LineWidth', 1.5);
+xlabel('Time [s]'); ylabel('Achieved Accel [g]');
+title('Kalman vs Alpha-Beta: Acceleration');
+legend('AB (known nT)', 'Kalman (estimated nT)');
+
+figure(findobj('Name','KF vs AB - nT Estimate'));
+plot(d_ab.T, d_ab.nT_est, 'b', 'LineWidth', 1.5);
+plot(d_kf.T, d_kf.nT_est, 'r', 'LineWidth', 1.5);
+yline(5, 'k--', 'True nT = 5g', 'LineWidth', 1);
+xlabel('Time [s]'); ylabel('nT Estimate [g]');
+title('Target Accel Estimation: Kalman vs Known');
+legend('AB (constant)', 'Kalman (learning)', 'Truth');
+
+%% ========================================================================
+%  SECTION 7: RADOME + GLINT EFFECT
+%  ========================================================================
+fprintf('\n--- Section 7: Parasitic Effects (Radome + Glint) ---\n');
+
+figure('Name','Parasitic Effects - Accel'); hold on; grid on;
+
+% Baseline: no parasitic effects
+cfg_clean = cfg;
+cfg_clean.law_type = 'APN';
+cfg_clean.filter_type = 'alphabeta';
+cfg_clean.radome_enabled = 0;
+cfg_clean.glint_enabled = 0;
+[miss_clean, d_clean] = sim_engine(cfg_clean);
+
+% With radome only
+cfg_rad = cfg_clean;
+cfg_rad.radome_enabled = 1;
+cfg_rad.radome_Rs = 0.02;
+[miss_rad, d_rad] = sim_engine(cfg_rad);
+
+% With glint only
+cfg_glt = cfg_clean;
+cfg_glt.glint_enabled = 1;
+cfg_glt.glint_L = 20;
+[miss_glt, d_glt] = sim_engine(cfg_glt);
+
+% With both
+cfg_both = cfg_clean;
+cfg_both.radome_enabled = 1;
+cfg_both.radome_Rs = 0.02;
+cfg_both.glint_enabled = 1;
+cfg_both.glint_L = 20;
+[miss_both, d_both] = sim_engine(cfg_both);
+
+fprintf('  Clean           | Miss = %.3f ft\n', miss_clean);
+fprintf('  Radome (Rs=.02) | Miss = %.3f ft\n', miss_rad);
+fprintf('  Glint (L=20ft)  | Miss = %.3f ft\n', miss_glt);
+fprintf('  Radome + Glint  | Miss = %.3f ft\n', miss_both);
+
+figure(findobj('Name','Parasitic Effects - Accel'));
+plot(d_clean.T, d_clean.aactual, 'b', 'LineWidth', 1.5);
+plot(d_rad.T, d_rad.aactual, 'r', 'LineWidth', 1);
+plot(d_glt.T, d_glt.aactual, 'g', 'LineWidth', 1);
+plot(d_both.T, d_both.aactual, 'k', 'LineWidth', 1);
+xlabel('Time [s]'); ylabel('Achieved Accel [g]');
+title('Parasitic Effects on Acceleration');
+legend('Clean','Radome','Glint','Both');
+
+%% ========================================================================
 %  SUMMARY
 %  ========================================================================
 fprintf('\n============================================\n');
@@ -232,6 +339,7 @@ fprintf('  SIMULATION COMPLETE\n');
 fprintf('============================================\n');
 fprintf('  Modules: Target, Geometry, Seeker, Filter, Guidance, Dynamics\n');
 fprintf('  Guidance Laws: PN, APN, OGL\n');
-fprintf('  Features: 3D, Seeker noise, Gimbal, Filter, Autopilot lag, Saturation\n');
-fprintf('  Monte Carlo: %d runs per law, CEP computed\n', N_mc);
+fprintf('  Filters: Alpha-Beta, 3-State Kalman\n');
+fprintf('  Parasitic Effects: Radome error, Glint noise\n');
+fprintf('  Features: 3D, Monte Carlo, CEP\n');
 fprintf('============================================\n');

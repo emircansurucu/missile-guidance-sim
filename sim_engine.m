@@ -61,17 +61,40 @@ function [miss, data] = sim_engine(cfg)
     skr.lock        = 1;
     skr.lam_az_meas = lam_az0;
     skr.lam_el_meas = lam_el0;
+    % Radome error
+    skr.radome_enabled = cfg.radome_enabled;
+    skr.Rs             = cfg.radome_Rs;
+    skr.boresight_az   = msl.beta;   % missile heading = seeker boresight
+    skr.boresight_el   = msl.gamma;
+    % Glint noise
+    skr.glint_enabled  = cfg.glint_enabled;
+    skr.glint_L        = cfg.glint_L;
+    skr.glint_tau      = cfg.glint_tau;
+    skr.glint_state_az = 0;
+    skr.glint_state_el = 0;
     
     % =====================================================================
-    %  INITIALIZE FILTER
+    %  INITIALIZE FILTER (alpha-beta or Kalman, based on cfg.filter_type)
     % =====================================================================
-    flt.lam_az_est  = lam_az0;
-    flt.lamd_az_est = 0;
-    flt.lam_el_est  = lam_el0;
-    flt.lamd_el_est = 0;
-    flt.alpha       = cfg.flt_alpha;
-    flt.beta        = cfg.flt_beta;
-    flt.initialized = 0;
+    if strcmpi(cfg.filter_type, 'kalman')
+        kf.x = [0; 0; 0];
+        kf.P = diag([1000^2, 500^2, (10*32.2)^2]);
+        kf.Phi_s = cfg.kf_Phi_s;
+        kf.R_meas = cfg.skr_noise^2;
+        kf.initialized = 0;
+        kf.lamd_est = 0;
+        kf.nT_est = 0;
+        flt = [];  % not used
+    else
+        flt.lam_az_est  = lam_az0;
+        flt.lamd_az_est = 0;
+        flt.lam_el_est  = lam_el0;
+        flt.lamd_el_est = 0;
+        flt.alpha       = cfg.flt_alpha;
+        flt.beta        = cfg.flt_beta;
+        flt.initialized = 0;
+        kf = [];  % not used
+    end
     
     % =====================================================================
     %  PREALLOCATE DATA LOG
@@ -86,6 +109,7 @@ function [miss, data] = sim_engine(cfg)
     data.acmd   = zeros(1, n_log);  % total acmd magnitude
     data.aactual= zeros(1, n_log);  % total achieved accel
     data.lamd   = zeros(1, n_log);  % total LOS rate
+    data.nT_est = zeros(1, n_log);  % estimated target accel
     data.msl_pos= zeros(3, n_log);
     data.tgt_pos= zeros(3, n_log);
     data.lock   = zeros(1, n_log);
@@ -128,22 +152,56 @@ function [miss, data] = sim_engine(cfg)
         end
         
         % --- 4. Seeker Model ---
+        skr.boresight_az = msl.beta;   % update boresight to current heading
+        skr.boresight_el = msl.gamma;
         skr = seeker_model(skr, geo, dt);
         
         % --- 5. Guidance Filter (at sample rate) ---
         sample_counter = sample_counter + dt;
         if sample_counter >= filter_Ts - 1e-8
-            flt = guidance_filter(flt, skr, filter_Ts);
+            if strcmpi(cfg.filter_type, 'kalman')
+                % Kalman filter: use elevation channel measurement
+                % Feed achieved acceleration as known input
+                a_achieved_total = sqrt(msl.a_actual_az^2 + msl.a_actual_el^2);
+                kf = kalman_guidance_filter(kf, skr.lam_el_meas, geo.R, ...
+                                            a_achieved_total, filter_Ts);
+                % Also run a simple filter on azimuth channel
+                % (Kalman is 2D linearized, use alpha-beta for az)
+                if isempty(flt)
+                    flt.lam_az_est = skr.lam_az_meas;
+                    flt.lamd_az_est = 0;
+                    flt.alpha = cfg.flt_alpha;
+                    flt.beta = cfg.flt_beta;
+                    flt.lam_el_est = 0; flt.lamd_el_est = 0;
+                    flt.initialized = 1;
+                end
+                % Simple az filter
+                lam_az_pred = flt.lam_az_est + flt.lamd_az_est * filter_Ts;
+                res_az = atan2(sin(skr.lam_az_meas - lam_az_pred), cos(skr.lam_az_meas - lam_az_pred));
+                flt.lam_az_est = lam_az_pred + flt.alpha * res_az;
+                flt.lamd_az_est = flt.lamd_az_est + (flt.beta / filter_Ts) * res_az;
+            else
+                flt = guidance_filter(flt, skr, filter_Ts);
+            end
             sample_counter = 0;
         end
         
         % --- 6. Guidance Law ---
         if skr.lock
+            if strcmpi(cfg.filter_type, 'kalman')
+                lamd_az_use = flt.lamd_az_est;
+                lamd_el_use = kf.lamd_est;
+                nT_use = kf.nT_est;
+            else
+                lamd_az_use = flt.lamd_az_est;
+                lamd_el_use = flt.lamd_el_est;
+                nT_use = cfg.nT_est;
+            end
             [acmd_az, acmd_el] = guidance_law(cfg.law_type, cfg.Nprime, ...
                                                geo.Vc, ...
-                                               flt.lamd_az_est, ...
-                                               flt.lamd_el_est, ...
-                                               geo.tgo, cfg.nT_est);
+                                               lamd_az_use, ...
+                                               lamd_el_use, ...
+                                               geo.tgo, nT_use);
         else
             acmd_az = 0;
             acmd_el = 0;
@@ -175,7 +233,13 @@ function [miss, data] = sim_engine(cfg)
                 data.Vc(log_idx)       = geo.Vc;
                 data.acmd(log_idx)     = sqrt(acmd_az_log^2 + acmd_el_log^2) / 32.2;
                 data.aactual(log_idx)  = sqrt(msl.a_actual_az^2 + msl.a_actual_el^2) / 32.2;
-                data.lamd(log_idx)     = sqrt(flt.lamd_az_est^2 + flt.lamd_el_est^2);
+                if strcmpi(cfg.filter_type, 'kalman')
+                    data.lamd(log_idx)   = abs(kf.lamd_est);
+                    data.nT_est(log_idx) = kf.nT_est / 32.2;  % in g
+                else
+                    data.lamd(log_idx)   = sqrt(flt.lamd_az_est^2 + flt.lamd_el_est^2);
+                    data.nT_est(log_idx) = cfg.nT_est / 32.2;
+                end
                 data.msl_pos(:,log_idx)= msl.pos;
                 data.tgt_pos(:,log_idx)= tgt.pos;
                 data.lock(log_idx)     = skr.lock;
