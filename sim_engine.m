@@ -1,19 +1,11 @@
 function [miss, data] = sim_engine(cfg)
-% SIM_ENGINE  Run one complete 3D missile-target engagement.
-%
-%   [miss, data] = sim_engine(cfg)
-%
-%   cfg struct: all configuration parameters (see main.m for defaults)
-%
-%   Returns:
-%     miss   miss distance (ft)
-%     data   struct with logged time histories
+% Tek bir 3B fuze-hedef angajmanini bastan sona kosturur.
+% cfg icinde butun parametreler geliyor (varsayilanlar main.m'de).
+% Donusler: miss (kacirma mesafesi, ft) ve data (zaman gecmisleri).
 
     dt = cfg.dt;
-    
-    % =====================================================================
-    %  INITIALIZE TARGET
-    % =====================================================================
+
+    % --- Hedefi baslat ---
     tgt.speed = cfg.VT;
     tgt.nT    = cfg.nT;
     tgt.beta  = cfg.tgt_beta0;
@@ -23,23 +15,20 @@ function [miss, data] = sim_engine(cfg)
                  tgt.speed * cos(tgt.gamma) * sin(tgt.beta);
                  tgt.speed * sin(tgt.gamma)];
     tgt.maneuver_type = cfg.maneuver_type;
-    
-    % =====================================================================
-    %  INITIALIZE MISSILE
-    % =====================================================================
-    % Compute initial LOS and lead angle for collision triangle
+
+    % --- Fuzeyi baslat ---
+    % Once baslangic LOS'unu ve carpisma ucgeni icin lead acisini hesapliyorum
     dr0 = tgt.pos - cfg.msl_pos0(:);
     lam_az0 = atan2(dr0(2), dr0(1));
     rho0    = sqrt(dr0(1)^2 + dr0(2)^2);
     lam_el0 = atan2(dr0(3), rho0 + 1e-10);
-    
-    % Lead angle (law of sines, simplified 3D)
-    % For 3D, compute lead in azimuth plane
+
+    % Lead acisi (sinus teoremi, azimut duzleminde basitlestirilmis)
     VT_perp = tgt.speed * sin(tgt.beta - lam_az0 + pi);
     lead_az = asin(max(min(VT_perp / cfg.VM, 0.99), -0.99));
-    
+
     msl.speed = cfg.VM;
-    msl.beta  = lam_az0 + lead_az + cfg.HE_az;
+    msl.beta  = lam_az0 + lead_az + cfg.HE_az;   % HE = kasitli yonelme hatasi
     msl.gamma = lam_el0 + cfg.HE_el;
     msl.pos   = cfg.msl_pos0(:);
     msl.vel   = [msl.speed * cos(msl.gamma) * cos(msl.beta);
@@ -49,10 +38,8 @@ function [miss, data] = sim_engine(cfg)
     msl.a_actual_el = 0;
     msl.tau_auto    = cfg.tau_auto;
     msl.a_max       = cfg.a_max;
-    
-    % =====================================================================
-    %  INITIALIZE SEEKER
-    % =====================================================================
+
+    % --- Arayiciyi baslat ---
     skr.gim_az      = lam_az0;
     skr.gim_el      = lam_el0;
     skr.tau         = cfg.skr_tau;
@@ -61,21 +48,19 @@ function [miss, data] = sim_engine(cfg)
     skr.lock        = 1;
     skr.lam_az_meas = lam_az0;
     skr.lam_el_meas = lam_el0;
-    % Radome error
+    % Radome hatasi
     skr.radome_enabled = cfg.radome_enabled;
     skr.Rs             = cfg.radome_Rs;
-    skr.boresight_az   = msl.beta;   % missile heading = seeker boresight
+    skr.boresight_az   = msl.beta;   % fuze basi yonu = seeker boresight
     skr.boresight_el   = msl.gamma;
-    % Glint noise
+    % Glint gurultusu
     skr.glint_enabled  = cfg.glint_enabled;
     skr.glint_L        = cfg.glint_L;
     skr.glint_tau      = cfg.glint_tau;
     skr.glint_state_az = 0;
     skr.glint_state_el = 0;
-    
-    % =====================================================================
-    %  INITIALIZE FILTER (alpha-beta or Kalman, based on cfg.filter_type)
-    % =====================================================================
+
+    % --- Filtreyi baslat (cfg.filter_type'a gore alpha-beta ya da Kalman) ---
     if strcmpi(cfg.filter_type, 'kalman')
         kf.x = [0; 0; 0];
         kf.P = diag([1000^2, 500^2, (10*32.2)^2]);
@@ -84,7 +69,7 @@ function [miss, data] = sim_engine(cfg)
         kf.initialized = 0;
         kf.lamd_est = 0;
         kf.nT_est = 0;
-        flt = [];  % not used
+        flt = [];   % kullanilmiyor
     else
         flt.lam_az_est  = lam_az0;
         flt.lamd_az_est = 0;
@@ -93,80 +78,76 @@ function [miss, data] = sim_engine(cfg)
         flt.alpha       = cfg.flt_alpha;
         flt.beta        = cfg.flt_beta;
         flt.initialized = 0;
-        kf = [];  % not used
+        kf = [];    % kullanilmiyor
     end
-    
-    % =====================================================================
-    %  PREALLOCATE DATA LOG
-    % =====================================================================
+
+    % --- Veri kaydini onceden ayir ---
     max_steps = ceil(cfg.t_max / dt);
     log_interval = round(cfg.log_dt / dt);
     n_log = ceil(max_steps / log_interval) + 1;
-    
+
     data.T      = zeros(1, n_log);
     data.R      = zeros(1, n_log);
     data.Vc     = zeros(1, n_log);
-    data.acmd   = zeros(1, n_log);  % total acmd magnitude
-    data.aactual= zeros(1, n_log);  % total achieved accel
-    data.lamd   = zeros(1, n_log);  % total LOS rate
-    data.nT_est = zeros(1, n_log);  % estimated target accel
+    data.acmd   = zeros(1, n_log);  % komut ivme buyuklugu
+    data.aactual= zeros(1, n_log);  % gerceklesen ivme buyuklugu
+    data.lamd   = zeros(1, n_log);  % toplam LOS hizi
+    data.nT_est = zeros(1, n_log);  % hedef ivme kestirimi
     data.msl_pos= zeros(3, n_log);
     data.tgt_pos= zeros(3, n_log);
     data.lock   = zeros(1, n_log);
-    
-    % =====================================================================
-    %  SIMULATION LOOP
-    % =====================================================================
+
+    % --- Ana dongu ---
     T = 0;
     step = 0;
     log_idx = 0;
     R_prev = 1e12;
     sample_counter = 0;
     filter_Ts = cfg.filter_Ts;
-    
+
     while T < cfg.t_max
         step = step + 1;
-        
-        % Adaptive time step (refine near intercept)
+
+        % Carpisma anina yaklasinca zaman adimini kucult (adaptif dt)
         geo_check = engagement_geometry(msl, tgt);
         if geo_check.R < 1000
             dt = cfg.dt_fine;
         else
             dt = cfg.dt;
         end
-        
-        % --- 1. Target Update ---
+
+        % 1. Hedef guncelle
         tgt = target_update(tgt, dt);
-        
-        % --- 2. Engagement Geometry ---
+
+        % 2. Angajman geometrisi
         geo = engagement_geometry(msl, tgt);
-        
-        % --- 3. Termination Check ---
+
+        % 3. Bitis kontrolu
+        % Menzil buyumeye baslarsa en yakin gecis noktasini gectik demektir
         if geo.R > R_prev && step > 10
             break;
         end
         R_prev = geo.R;
-        
-        if geo.Vc < -100   % diverging rapidly
+
+        if geo.Vc < -100   % hizla uzaklasiyorsa da bitir
             break;
         end
-        
-        % --- 4. Seeker Model ---
-        skr.boresight_az = msl.beta;   % update boresight to current heading
+
+        % 4. Arayici modeli
+        skr.boresight_az = msl.beta;   % boresight'i guncel basa esitle
         skr.boresight_el = msl.gamma;
         skr = seeker_model(skr, geo, dt);
-        
-        % --- 5. Guidance Filter (at sample rate) ---
+
+        % 5. Gudum filtresi (ornekleme hizinda calisir)
         sample_counter = sample_counter + dt;
         if sample_counter >= filter_Ts - 1e-8
             if strcmpi(cfg.filter_type, 'kalman')
-                % Kalman filter: use elevation channel measurement
-                % Feed achieved acceleration as known input
+                % Kalman elevasyon kanalini kullaniyor, gerceklesen ivmeyi
+                % bilinen giris olarak besliyorum
                 a_achieved_total = sqrt(msl.a_actual_az^2 + msl.a_actual_el^2);
                 kf = kalman_guidance_filter(kf, skr.lam_el_meas, geo.R, ...
                                             a_achieved_total, filter_Ts);
-                % Also run a simple filter on azimuth channel
-                % (Kalman is 2D linearized, use alpha-beta for az)
+                % Azimut kanali icin basit alpha-beta (Kalman sadece 2B lineer)
                 if isempty(flt)
                     flt.lam_az_est = skr.lam_az_meas;
                     flt.lamd_az_est = 0;
@@ -175,7 +156,6 @@ function [miss, data] = sim_engine(cfg)
                     flt.lam_el_est = 0; flt.lamd_el_est = 0;
                     flt.initialized = 1;
                 end
-                % Simple az filter
                 lam_az_pred = flt.lam_az_est + flt.lamd_az_est * filter_Ts;
                 res_az = atan2(sin(skr.lam_az_meas - lam_az_pred), cos(skr.lam_az_meas - lam_az_pred));
                 flt.lam_az_est = lam_az_pred + flt.alpha * res_az;
@@ -185,8 +165,8 @@ function [miss, data] = sim_engine(cfg)
             end
             sample_counter = 0;
         end
-        
-        % --- 6. Guidance Law ---
+
+        % 6. Gudum yasasi
         if skr.lock
             if strcmpi(cfg.filter_type, 'kalman')
                 lamd_az_use = flt.lamd_az_est;
@@ -206,8 +186,8 @@ function [miss, data] = sim_engine(cfg)
             acmd_az = 0;
             acmd_el = 0;
         end
-        
-        % Cap commanded accel for logging (pre-dynamics view)
+
+        % Kayit icin komut ivmeyi limitle (dinamik oncesi gorunum)
         acmd_mag = sqrt(acmd_az^2 + acmd_el^2);
         if acmd_mag > msl.a_max
             acmd_az_log = acmd_az * msl.a_max / acmd_mag;
@@ -216,14 +196,14 @@ function [miss, data] = sim_engine(cfg)
             acmd_az_log = acmd_az;
             acmd_el_log = acmd_el;
         end
-        
-        % --- 7. Missile Dynamics (lag + saturation) ---
+
+        % 7. Fuze dinamigi (gecikme + doygunluk)
         msl = missile_dynamics(msl, acmd_az, acmd_el, dt);
-        
-        % --- 8. Missile Kinematics ---
+
+        % 8. Fuze kinematigi
         msl = missile_update(msl, dt);
-        
-        % --- 9. Log Data ---
+
+        % 9. Veri kaydi
         T = T + dt;
         if mod(step, log_interval) == 0
             log_idx = log_idx + 1;
@@ -235,7 +215,7 @@ function [miss, data] = sim_engine(cfg)
                 data.aactual(log_idx)  = sqrt(msl.a_actual_az^2 + msl.a_actual_el^2) / 32.2;
                 if strcmpi(cfg.filter_type, 'kalman')
                     data.lamd(log_idx)   = abs(kf.lamd_est);
-                    data.nT_est(log_idx) = kf.nT_est / 32.2;  % in g
+                    data.nT_est(log_idx) = kf.nT_est / 32.2;   % g cinsinden
                 else
                     data.lamd(log_idx)   = sqrt(flt.lamd_az_est^2 + flt.lamd_el_est^2);
                     data.nT_est(log_idx) = cfg.nT_est / 32.2;
@@ -246,8 +226,8 @@ function [miss, data] = sim_engine(cfg)
             end
         end
     end
-    
-    % Trim unused log entries
+
+    % Kullanilmayan kayit hucrelerini kirp
     if log_idx > 0 && log_idx < n_log
         fields = fieldnames(data);
         for f = 1:length(fields)
@@ -261,7 +241,7 @@ function [miss, data] = sim_engine(cfg)
             end
         end
     end
-    
-    % Miss distance
+
+    % Kacirma mesafesi
     miss = geo.R;
 end

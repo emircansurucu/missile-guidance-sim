@@ -1,111 +1,78 @@
-# Complete Missile Guidance Simulation
+# Füze Güdüm Simülasyonu
 
-A 3D missile-target engagement simulation built from scratch in MATLAB, implementing three classical guidance laws (PN, APN, OGL) with realistic seeker, guidance filter, and autopilot models. The simulation includes Monte Carlo analysis for statistical miss distance evaluation and CEP computation.
+MATLAB'de yazdığım 3B füze-hedef angajman simülasyonu. Üç klasik güdüm yasasını (PN, APN, OGL) gerçekçi seeker, güdüm filtresi ve otopilot modelleriyle birlikte kuruyor. Kaçırma mesafesini istatistiksel olarak değerlendirmek için Monte Carlo ve CEP hesabı da var.
 
-**Author:** Emircan Surucu  
-**Reference:** P. Zarchan, *Tactical and Strategic Missile Guidance*, 6th Edition, AIAA, 2012  
-**Units:** ft, ft/s, ft/s² (following Zarchan convention), g = 32.2 ft/s²
+**Referans:** P. Zarchan, *Tactical and Strategic Missile Guidance*, AIAA.
+**Birimler:** ft, ft/s, ft/s² (Zarchan konvansiyonu), g = 32.2 ft/s².
 
----
+## Neden bu proje
 
-## Motivation
+Ders kitaplarında güdüm yasaları genelde ideal koşullarda anlatılıyor: kusursuz sensör, sıfır gecikme, gürültüsüz ölçüm. Gerçek sistem öyle çalışmıyor. Seeker ölçümü gürültülü, otopilotun gecikmesi var, aktüatör doyuma gidiyor, hedef de tahmin edilemez şekilde manevra yapıyor.
 
-Most missile guidance textbooks and courses present guidance laws in idealized conditions — perfect sensors, zero lag, no noise. Real guidance systems operate in a very different environment: seeker measurements are noisy, the autopilot introduces lag, actuators saturate, and targets maneuver unpredictably.
+Bu simülasyonu tam da bu farkı görmek için yazdım. Her angajman baştan sona şu zinciri geçiyor: seeker LOS açısını gürültü ve gimbal limitleriyle ölçüyor, filtre bu gürültülü ölçümden LOS hızını kestiriyor, güdüm yasası bir ivme komutu üretiyor, otopilot bunu gecikme ve doygunlukla uyguluyor. Amaç, her alt sistemin kaçırma mesafesini nasıl etkilediğini görmek ve yasaları gerçekçi koşullarda karşılaştırmak.
 
-This project bridges the gap between textbook theory and realistic simulation. Every engagement runs through the full guidance pipeline: the seeker measures the line-of-sight angle with noise and gimbal limitations, the guidance filter estimates the LOS rate from those noisy measurements, the guidance law computes an acceleration command, and the autopilot applies that command with realistic lag and saturation constraints. The goal is to see how each subsystem affects miss distance and to compare guidance law performance under realistic conditions.
+## Ne yapıyor
 
----
+Sabit hızlı bir füze ile manevra yapan bir hedef arasındaki 3B angajmanı modelliyor. Her adımda şu sıra işliyor:
 
-## What This Simulation Does
+1. **Hedef** sabit hızla ilerliyor, seçilebilir bir manevra yapıyor (dikey çekiş, yatay ya da dikey salınım). Manevra hedefin uçuş açısını değiştirip zamanla değişen bir LOS hızı yaratıyor; füzenin takip etmesi gereken sinyal bu.
+2. **Angajman geometrisi** menzil, kapanma hızı, LOS açıları, iki kanaldaki LOS hızları ve kalan süreyi (tgo) hesaplıyor. 3B LOS hızları bağıl konum ile bağıl hızın vektörel çarpımından çıkıp azimut/elevasyon bileşenlerine ayrılıyor.
+3. **Seeker** hedefi izleyen fiziksel sensörü modelliyor: birinci derece gimbal gecikmesi, FOV limiti (hedef koniden çıkarsa kilit kaybı) ve LOS açısı üzerinde gürültü.
+4. **Güdüm filtresi** gürültülü LOS açısından temiz bir LOS hızı kestirimi çıkarıyor. İki kanallı alpha-beta filtresi olarak kurdum; alpha parametresi gürültü bastırma ile tepki hızı arasındaki dengeyi belirliyor. İsteğe bağlı olarak alpha-beta yerine 3 durumlu Kalman filtresi de var, o ayrıca hedef ivmesini (nT) kestiriyor.
+5. **Güdüm yasası** yanal ivme komutunu üretiyor:
+   - **PN (Oransal Seyrüsefer):** `a = N' · Vc · λ̇`. Hedef manevrasını hiç kullanmıyor. Basit ve gürbüz ama manevra yapan hedefe karşı angajmanın sonunda yüksek ivme istiyor.
+   - **APN (Artırılmış PN):** `a = N' · Vc · λ̇ + (N'/2) · nT`. Hedef manevrasını telafi eden ileri-besleme terimi ekliyor. İvme profilini düzleştirip carpma anındaki tepe ivmeyi azaltıyor. Ek terim sadece manevra yönünde (pullup için elevasyon kanalında) uygulanıyor.
+   - **OGL (Optimal Güdüm Yasası):** İvme karesinin integralini (toplam enerji) sıfır kaçırma kısıtı altında minimize etmekten çıkıyor. Sonuç `a = 3 · ZEM / tgo²`; ZEM, hiçbir düzeltme yapılmazsa oluşacak kaçırma mesafesi. N'=3 ile OGL, N'=3'lük APN'e denk düşüyor.
+6. **Füze dinamiği** komut ivmeye birinci derece otopilot gecikmesi koyuyor, sonra toplam ivmeyi yapısal g limitiyle sınırlıyor. İdeal simülasyonda güdüm komutu carpma anına doğru çok büyüyor; doygunluk bunu gerçekçi tutuyor.
+7. **Füze kinematiği** yönelim açılarını ve konumu gerçekleşen ivmeye göre güncelliyor. Kapanma hızı negatife dönünce döngü bitiyor; o andaki menzil kaçırma mesafesi oluyor.
 
-The simulation models a 3D engagement between a constant-speed missile and a maneuvering target. At each time step, the following sequence executes:
-
-First, the **target** propagates forward at constant speed with a configurable maneuver (pull-up, horizontal weave, or vertical weave). The maneuver changes the target's flight-path angle, creating a time-varying LOS rate that the missile must track.
-
-Then, the **engagement geometry** module computes all relative quantities between missile and target: range, closing velocity, LOS azimuth and elevation angles, LOS rates in both channels, and a time-to-go estimate. The 3D LOS rates are derived from the vector cross product of relative position and relative velocity, decomposed into azimuth and elevation components.
-
-The **seeker** model simulates the physical sensor that tracks the target. It includes a first-order gimbal lag (the mechanical platform that points the sensor cannot respond instantaneously), a field-of-view limit (if the target leaves the seeker's visible cone, tracking is lost), and Gaussian measurement noise on the LOS angle.
-
-The **guidance filter** takes the noisy LOS angle measurements from the seeker and produces a clean estimate of LOS rate. This is implemented as a dual-channel alpha-beta filter with configurable gains. The filter's alpha parameter controls the tradeoff between noise rejection and tracking responsiveness — high alpha means fast response but noisy output, low alpha means smooth output but slow response.
-
-The **guidance law** computes the lateral acceleration command. Three laws are implemented:
-
-- **Proportional Navigation (PN)** is the baseline. Acceleration is proportional to the closing velocity and LOS rate: `a_cmd = N' * Vc * lambda_dot`. It does not use any knowledge of target maneuver. Simple, robust, but requires high acceleration at the end of engagement against maneuvering targets.
-
-- **Augmented Proportional Navigation (APN)** adds a feedforward term that compensates for known or estimated target maneuver: `a_cmd = N' * Vc * lambda_dot + (N'/2) * nT`. This produces a flatter acceleration profile and reduces the peak acceleration required near intercept. The augmentation term is applied only in the maneuver direction (elevation channel for pull-up targets).
-
-- **Optimal Guidance Law (OGL)** is derived from minimizing the integral of acceleration squared (total energy) subject to zero miss distance. The result is `a_cmd = 3 * ZEM / t_go^2`, where ZEM (Zero Effort Miss) is the projected miss distance if no further corrections are made. OGL with N'=3 is mathematically equivalent to APN with N'=3, connecting the heuristic and optimal approaches.
-
-The **missile dynamics** module applies a first-order autopilot lag (the achieved acceleration ramps toward the commanded value with time constant tau) and acceleration magnitude saturation (the missile cannot exceed its structural g-limit). This is important because in ideal simulations guidance commands can grow very large near intercept; the saturation ensures physically realistic behavior.
-
-Finally, the **missile kinematics** module updates the heading angles and position based on the achieved acceleration, and the loop terminates when the closing velocity becomes negative — meaning the missile has passed the closest point of approach. The range at that moment is the miss distance.
-
----
-
-## Project Structure
+## Dosya yapısı
 
 ```
 missile_guidance_sim/
-├── main.m                    Runs all analysis scenarios
-├── sim_engine.m              Core simulation loop for one engagement
-├── target_update.m           Target dynamics (constant speed + maneuver)
-├── engagement_geometry.m     3D relative quantities (R, Vc, LOS angles/rates, tgo)
-├── seeker_model.m            Gimbal lag, FOV check, noise injection
-├── guidance_filter.m         Alpha-beta filter (dual channel: azimuth + elevation)
-├── guidance_law.m            PN / APN / OGL (selectable)
-├── missile_dynamics.m        Autopilot first-order lag + acceleration saturation
-├── missile_update.m          Missile kinematic propagation
-├── monte_carlo_run.m         Monte Carlo wrapper with parameter randomization
-├── plot_results.m            Standard analysis plots
+├── main.m                   Tüm analiz senaryolarını çalıştırır
+├── sim_engine.m             Tek angajmanın ana döngüsü
+├── target_update.m          Hedef dinamiği (sabit hız + manevra)
+├── engagement_geometry.m    3B bağıl büyüklükler (R, Vc, LOS açı/hız, tgo)
+├── seeker_model.m           Gimbal gecikmesi, FOV, gürültü
+├── guidance_filter.m        Alpha-beta filtresi (azimut + elevasyon)
+├── kalman_guidance_filter.m 3 durumlu Kalman (y, ẏ, nT)
+├── guidance_law.m           PN / APN / OGL
+├── missile_dynamics.m       Otopilot gecikmesi + ivme doygunluğu
+├── missile_update.m         Füze kinematik ilerletme
+├── monte_carlo_run.m        Parametre rastgeleleyerek Monte Carlo
+├── plot_results.m           Standart analiz grafikleri
 └── README.md
 ```
 
-Each module is a standalone function with clearly defined inputs and outputs. This makes it straightforward to swap components (for example, replacing the alpha-beta filter with a Kalman filter) or to add new guidance laws without touching the rest of the code.
+Her modül girdisi/çıktısı belli, bağımsız bir fonksiyon. Böylece bir bileşeni değiştirmek (mesela alpha-beta yerine Kalman koymak) ya da yeni bir yasa eklemek gerisine dokunmadan olabiliyor.
 
----
+## main.m'deki analiz bölümleri
 
-## Analysis Sections in main.m
+**Bölüm 1 - Yasa karşılaştırması:** PN, APN ve OGL'yi aynı senaryoda (3g hedef manevrası, -20° yönelme hatası) çalıştırıp yörünge, ivme profili ve menzil grafiklerini yan yana koyuyor. Her yasanın ivme çabasını angajman boyunca nasıl dağıttığını gösteriyor.
 
-**Section 1 — Guidance Law Comparison:** Runs PN, APN, and OGL on the same scenario (3g target maneuver, -20° heading error) and plots trajectories, achieved acceleration profiles, and range vs time side by side. This shows the fundamental difference in how each law distributes its acceleration effort over the engagement.
+**Bölüm 2 - Seeker gürültüsü:** APN ile üç durum: ideal seeker (gürültüsüz), orta filtreli gürültülü seeker (alpha=0.5) ve agresif filtreli gürültülü seeker (alpha=0.9). Agresif filtre gürültünün daha çoğunu ivme komutuna geçiriyor; orta filtre daha temiz komut veriyor ama biraz daha gecikmeli.
 
-**Section 2 — Seeker Noise Effect:** Compares three cases using APN: an ideal seeker (zero noise), a noisy seeker with moderate filtering (alpha=0.5), and a noisy seeker with aggressive filtering (alpha=0.9). The acceleration plots show the noise-smoothing tradeoff clearly — aggressive filtering passes more noise through to the acceleration command, while moderate filtering produces smoother commands at the cost of slightly more lag.
+**Bölüm 3 - Otopilot gecikmesi:** Gürültüyü kapatıp otopilot zaman sabitini 0, 0.1, 0.3 ve 0.5 s ile tarıyor. Böylece sadece aktüasyon gecikmesinin ivme profiline ve kaçırmaya etkisi izole oluyor.
 
-**Section 3 — Autopilot Lag Effect:** Sweeps the autopilot time constant from 0 (ideal, instant response) through 0.1, 0.3, and 0.5 seconds with no seeker noise, isolating the pure effect of actuation delay on the achieved acceleration profile and miss distance.
+**Bölüm 4 - Monte Carlo:** Yasa başına 200 rastgele angajman. Yönelme hatası Gauss, hedef manevrası düzgün dağılım, otopilot zaman sabiti küçük bir tolerans bandıyla rastgeleleniyor. APN ve OGL için nT kestirimi gerçek değeri takip ediyor (iyi tasarlanmış bir kestirici varsayımı). Çıktı: histogram, boxplot ve her yasa için CEP.
 
-**Section 4 — Monte Carlo Analysis:** Runs 200 randomized engagements per guidance law. Heading error is randomized as Gaussian, target maneuver level as uniform, and autopilot time constant with a small tolerance band. For APN and OGL, the target maneuver estimate tracks the true value (modeling a well-designed estimator). Output includes miss distance histograms, boxplot comparison, and CEP for each law.
+**Bölüm 5 - 3B görselleştirme:** Azimut ve elevasyonda yönelme hatası olan, 5g dikey çekiş yapan hedefe karşı tek bir APN angajmanı. 3B yörünge, 2B izdüşüm, menzil, komut/gerçekleşen ivme ve LOS hızı grafikleri.
 
-**Section 5 — 3D Visualization:** A single APN engagement with heading errors in both azimuth and elevation and a 5g pull-up target, producing 3D trajectory, 2D projection, range, commanded vs achieved acceleration, and LOS rate plots.
+**Bölüm 6 - Kalman vs Alpha-Beta:** Aynı APN angajmanında iki filtre. Alpha-beta nT'yi dışarıdan (bilinen) alıyor, Kalman ise nT'yi kendisi kestiriyor. Kalman'ın hedef ivmesini zamanla nasıl öğrendiğini gösteren nT kestirim grafiği var.
 
----
+**Bölüm 7 - Parazitik etkiler:** Radome kırılma hatası ve glint gürültüsünün ivmeye etkisi. Temiz durum, sadece radome, sadece glint ve ikisi birlikte karşılaştırılıyor. İkisi de varsayılan olarak kapalı; bu bölümde açılıyor.
 
-## Key Observations from Results
+## Nasıl çalıştırılır
 
-OGL consistently achieves the lowest CEP (~2.2 ft) compared to PN (~4.6 ft) and APN (~4.4 ft). This is expected since OGL minimizes total energy expenditure and uses full knowledge of the target maneuver through the ZEM formulation.
+MATLAB'i aç, `missile_guidance_sim` klasörüne gel ve `main.m`'i çalıştır. Yedi bölüm sırayla çalışıp bir dizi figür üretiyor. Monte Carlo bölümü makineye göre yaklaşık yarım-bir dakika sürüyor. Tüm parametreler `main.m` başındaki `cfg` yapısında.
 
-The seeker noise analysis demonstrates the fundamental filter design tradeoff. Increasing the filter alpha from 0.5 to 0.9 makes the system more responsive to actual LOS rate changes but also amplifies sensor noise into the acceleration command. An interesting side effect is visible in the commanded vs achieved comparison: the autopilot lag acts as an unintentional low-pass filter, naturally smoothing out high-frequency noise before it reaches the airframe.
+## Varsayılan konfigürasyon
 
-The autopilot lag analysis shows that increasing tau from 0 to 0.5 seconds degrades miss distance. The lag prevents the missile from executing corrections quickly enough during the final seconds of the engagement, when precision matters most.
+Geometri Zarchan'ın örneklerine yakın: füze orijinde 3000 ft/s, hedef 40000 ft ileride, füzeye doğru 1000 ft/s ile kafa kafaya geliyor. Füzenin yapısal ivme limiti 30g, otopilot zaman sabiti 0.2 s. Seeker 30° yarı açılı FOV, 0.1 s gimbal zaman sabiti ve 1 mrad RMS ölçüm gürültüsüyle çalışıyor. Alpha-beta filtresi 100 Hz'de örnekliyor; alpha=0.5, beta ise optimal bağıntıdan (beta = alpha²/(2-alpha)) geliyor. Navigasyon oranı PN ve APN için N'=4; OGL kendi doğal N'=3'ünü kullanıyor.
 
-PN and APN show similar performance under these conditions (3g maneuver with 30g missile capacity — a large acceleration advantage). The real benefit of APN becomes apparent against more aggressively maneuvering targets where the acceleration margin is tighter.
+Monte Carlo'da yönelme hatası ortalaması -20°, std 5° Gauss; hedef manevrası 3g etrafında ±2g düzgün dağılım; otopilot zaman sabiti üretim toleransını modellemek için ±0.05 s değişiyor. Varsayılan yasa başına 200 koşu.
 
----
+## Bağımlılıklar
 
-## How to Run
-
-Open MATLAB, navigate to the `missile_guidance_sim` folder, and run main.m
-
-All five analysis sections execute sequentially and produce approximately 11 figures. The Monte Carlo section takes about 30-60 seconds depending on the machine. All configuration parameters are defined in the `cfg` struct at the top of `main.m`.
-
----
-
-## Default Configuration
-
-The engagement geometry follows Zarchan's Chapter 2 defaults: missile starting at the origin with 3000 ft/s speed, target at 40000 ft downrange moving toward the missile at 1000 ft/s in a head-on configuration. The missile has a 30g structural acceleration limit and a 0.2-second autopilot time constant. The seeker operates with a 30-degree half-angle FOV, 0.1-second gimbal time constant, and 1 milliradian RMS measurement noise. The alpha-beta guidance filter samples at 100 Hz with alpha=0.5 and beta derived from the optimal relation beta = alpha^2 / (2 - alpha). Navigation ratio is N'=4 for PN and APN; OGL uses its inherent optimal N'=3.
-
-For Monte Carlo runs, heading error is Gaussian with mean -20° and standard deviation 5°, target maneuver is uniform around 3g with ±2g spread, and autopilot tau varies by ±0.05 seconds to model manufacturing tolerance. 200 runs are executed per guidance law by default.
-
----
-
-## Dependencies
-
-MATLAB R2020b or later. No additional toolboxes are required.
+MATLAB (temel kurulum yeterli, ek toolbox gerekmiyor).

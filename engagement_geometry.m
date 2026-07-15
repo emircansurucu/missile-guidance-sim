@@ -1,72 +1,51 @@
 function geo = engagement_geometry(msl, tgt)
-% ENGAGEMENT_GEOMETRY  Compute 3D relative quantities.
+% Fuze ile hedef arasindaki 3B bagil geometriyi hesaplar.
+% Menzil, kapanma hizi, LOS acilari ve LOS acisal hizlari buradan cikiyor.
+% Butun gudum mantigi bu fonksiyonun urettigi lamd (LOS rate) uzerine kurulu.
 %
-%   geo = engagement_geometry(msl, tgt)
-%
-%   Inputs:
-%     msl.pos [3x1], msl.vel [3x1]  - missile state
-%     tgt.pos [3x1], tgt.vel [3x1]  - target state
-%
-%   Outputs (geo struct):
-%     R        range (ft)
-%     Vc       closing velocity (ft/s)
-%     lam_az   LOS azimuth angle (rad)
-%     lam_el   LOS elevation angle (rad)
-%     lamd_az  LOS azimuth rate (rad/s)
-%     lamd_el  LOS elevation rate (rad/s)
-%     tgo      time-to-go estimate (s)
-%     dr       [3x1] relative position (target - missile)
-%     dv       [3x1] relative velocity
+% geo alanlari: R, Vc, lam_az, lam_el, lamd_az, lamd_el, tgo, dr, dv, omega
 
-    % Relative position and velocity
-    dr = tgt.pos - msl.pos;     % [3x1] target relative to missile
-    dv = tgt.vel - msl.vel;     % [3x1] relative velocity
-    
-    % Range
+    % Bagil konum ve hiz (hedefi fuzeye gore yaziyoruz)
+    dr = tgt.pos - msl.pos;
+    dv = tgt.vel - msl.vel;
+
+    % Menzil - sifira bolmeyi engellemek icin alt sinir koydum
     R = norm(dr);
-    if R < 0.01   % avoid division by zero
+    if R < 0.01
         R = 0.01;
     end
-    
-    % LOS angles
-    %   lam_az  = atan2(dy, dx)          azimuth in horizontal plane
-    %   lam_el  = atan2(dz, sqrt(dx^2+dy^2))  elevation
+
+    % LOS acilari: azimut yatay duzlemde, elevasyon yatay menzile gore yukselis
     geo.lam_az = atan2(dr(2), dr(1));
     rho_horiz  = sqrt(dr(1)^2 + dr(2)^2);
     geo.lam_el = atan2(dr(3), rho_horiz + 1e-10);
-    
-    % Closing velocity: Vc = -dR/dt = -(dr . dv) / R
+
+    % Kapanma hizi Vc = -dR/dt = -(dr . dv)/R
+    % Yaklasirken pozitif, uzaklasirken negatif oluyor
     geo.Vc = -(dr' * dv) / R;
-    
-    % LOS rates using vector cross product approach
-    %   omega_LOS = (dr x dv) / R^2
-    %   This gives angular velocity vector of LOS
+
+    % LOS'un acisal hizi: omega = (dr x dv)/R^2
+    % Birim LOS vektorunun donme hizini veriyor
     omega = cross(dr, dv) / (R^2);
-    
-    % Decompose into azimuth and elevation rates
-    %   omega(3) = LOS azimuth rate   (rotation about z-axis)
-    %   Combined omega(1),omega(2) = elevation rate
-    % More precise decomposition:
-    %   lamd_az = (dr(1)*dv(2) - dr(2)*dv(1)) / rho_horiz^2
-    %   lamd_el = (rho_horiz*dv(3) - dr(3)*(dr(1)*dv(1)+dr(2)*dv(2))/rho_horiz) / R^2
-    
+
+    % omega'yi iki kanala ayiriyorum cunku fuzenin manevra kanallari ayri
+    % azimut hizini yatay duzleme, elevasyon hizini dusey duzleme projekte ediyorum
     if rho_horiz > 0.01
         geo.lamd_az = (dr(1)*dv(2) - dr(2)*dv(1)) / (rho_horiz^2);
     else
         geo.lamd_az = 0;
     end
-    
-    % Elevation rate
+
+    % Elevasyon LOS hizi
     geo.lamd_el = (rho_horiz * dv(3) - dr(3) * (dr(1)*dv(1) + dr(2)*dv(2)) / (rho_horiz + 1e-10)) / (R^2);
-    
-    % Time-to-go estimate
+
+    % Kalan sure tahmini - mevcut kapanma hiziyla kaba hesap
     if geo.Vc > 1
         geo.tgo = R / geo.Vc;
     else
-        geo.tgo = 999;  % not closing, set large
+        geo.tgo = 999;   % kapanmiyorsa buyuk tut
     end
-    
-    % Store extras
+
     geo.R  = R;
     geo.dr = dr;
     geo.dv = dv;
